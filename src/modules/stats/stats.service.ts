@@ -6,9 +6,11 @@ import { InjectXtls } from '@remnawave/xtls-sdk-nestjs';
 
 import { fail, ok, TResult } from '@common/types';
 import { getSystemStats } from '@common/utils/get-system-stats';
-import { ERRORS } from '@libs/contracts/constants';
+import { CORE_TYPE, ERRORS } from '@libs/contracts/constants';
 
 import { GetTorrentBlockerReportsCountQuery } from '../_plugin/queries/get-torrent-blocker-reports-count';
+import { AwgService } from '../awg-core/awg.service';
+import { InternalService } from '../internal/internal.service';
 import { GetInterfaceStatsQuery } from '../network-stats/queries/get-interface-stats/get-interface-stats.query';
 import { IGetUserOnlineStatusRequest } from './interfaces';
 import {
@@ -29,13 +31,25 @@ export class StatsService {
     constructor(
         @InjectXtls() private readonly xtlsSdk: XtlsApi,
         private readonly queryBus: QueryBus,
+        private readonly awgService: AwgService,
+        private readonly internalService: InternalService,
     ) {}
     private readonly logger = new Logger(StatsService.name);
+
+    private isAwgActive(): boolean {
+        return this.internalService.getActiveCore() === CORE_TYPE.AMNEZIAWG;
+    }
 
     public async getUserOnlineStatus(
         body: IGetUserOnlineStatusRequest,
     ): Promise<TResult<GetUserOnlineStatusResponseModel>> {
         try {
+            if (this.isAwgActive()) {
+                const ips = await this.awgService.getUserEndpoints(body.username);
+
+                return ok(new GetUserOnlineStatusResponseModel(ips.length > 0));
+            }
+
             const response = await this.xtlsSdk.stats.getUserOnlineStatus(body.username);
 
             if (response.isOk && response.data) {
@@ -54,9 +68,10 @@ export class StatsService {
 
     public async getSystemStats(): Promise<TResult<GetSystemStatsResponseModel>> {
         try {
-            const response = await this.xtlsSdk.stats.getSysStats();
+            const isAwg = this.isAwgActive();
+            const response = isAwg ? null : await this.xtlsSdk.stats.getSysStats();
 
-            if (!response.isOk || !response.data) {
+            if (response && (!response.isOk || !response.data)) {
                 this.logger.warn(response);
                 return fail(ERRORS.FAILED_TO_GET_SYSTEM_STATS);
             }
@@ -70,7 +85,21 @@ export class StatsService {
             return {
                 isOk: true,
                 response: new GetSystemStatsResponseModel(
-                    response.data,
+                    // Panel treats null xrayInfo as an outdated node, so AWG reports its own uptime
+                    isAwg
+                        ? {
+                              numGoroutine: 0,
+                              numGC: 0,
+                              alloc: 0,
+                              totalAlloc: 0,
+                              sys: 0,
+                              mallocs: 0,
+                              frees: 0,
+                              liveObjects: 0,
+                              pauseTotalNs: 0,
+                              uptime: this.awgService.getUptimeSeconds(),
+                          }
+                        : (response?.data ?? null),
                     {
                         torrentBlocker: {
                             reportsCount,
@@ -93,6 +122,12 @@ export class StatsService {
 
     public async getUsersStats(reset: boolean): Promise<TResult<GetUsersStatsResponseModel>> {
         try {
+            if (this.isAwgActive()) {
+                return ok(
+                    new GetUsersStatsResponseModel(await this.awgService.getUsersStats(reset)),
+                );
+            }
+
             const response = await this.xtlsSdk.stats.getAllUsersStats(reset);
 
             if (!response.isOk || !response.data) {
@@ -175,6 +210,14 @@ export class StatsService {
         reset: boolean,
     ): Promise<TResult<GetAllInboundsStatsResponseModel>> {
         try {
+            if (this.isAwgActive()) {
+                return ok(
+                    new GetAllInboundsStatsResponseModel(
+                        await this.awgService.getInboundsStats(reset),
+                    ),
+                );
+            }
+
             const response = await this.xtlsSdk.stats.getAllInboundsStats(reset);
 
             if (!response.isOk || !response.data) {
@@ -192,6 +235,10 @@ export class StatsService {
         reset: boolean,
     ): Promise<TResult<GetAllOutboundsStatsResponseModel>> {
         try {
+            if (this.isAwgActive()) {
+                return ok(new GetAllOutboundsStatsResponseModel([]));
+            }
+
             const response = await this.xtlsSdk.stats.getAllOutboundsStats(reset);
 
             if (!response.isOk || !response.data) {
@@ -208,6 +255,15 @@ export class StatsService {
 
     public async getCombinedStats(reset: boolean): Promise<TResult<GetCombinedStatsResponseModel>> {
         try {
+            if (this.isAwgActive()) {
+                return ok(
+                    new GetCombinedStatsResponseModel(
+                        await this.awgService.getInboundsStats(reset),
+                        [],
+                    ),
+                );
+            }
+
             const { isOk: isOkInbounds, data: inboundsData } =
                 await this.xtlsSdk.stats.getAllInboundsStats(reset);
             const { isOk: isOkOutbounds, data: outboundsData } =
@@ -228,6 +284,12 @@ export class StatsService {
 
     public async getUserIpList(userId: string): Promise<TResult<GetUserIpListResponseModel>> {
         try {
+            if (this.isAwgActive()) {
+                return ok(
+                    new GetUserIpListResponseModel(await this.awgService.getUserEndpoints(userId)),
+                );
+            }
+
             const userIps = await this.xtlsSdk.stats.rawClient.getStatsOnlineIpList({
                 name: `user>>>${userId}>>>online`,
                 reset: true,
@@ -251,6 +313,12 @@ export class StatsService {
 
     public async getUsersIpList(): Promise<TResult<GetUsersIpListResponseModel>> {
         try {
+            if (this.isAwgActive()) {
+                return ok(
+                    new GetUsersIpListResponseModel(await this.awgService.getUsersEndpoints()),
+                );
+            }
+
             const response = await this.xtlsSdk.stats.getUsersStats(false, false);
 
             if (!response.isOk || !response.data || !response.data.users) {

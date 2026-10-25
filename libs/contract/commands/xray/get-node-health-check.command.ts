@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { REST_API } from '../../api';
+import { CORE_TYPE_VALUES } from '../../constants';
 
 export namespace GetNodeHealthCheckCommand {
     export const url = REST_API.XRAY.NODE_HEALTH_CHECK;
@@ -11,6 +12,8 @@ export namespace GetNodeHealthCheckCommand {
             xrayInternalStatusCached: z.boolean(),
             xrayVersion: z.string().nullable(),
             nodeVersion: z.string(),
+            coreType: z.enum(CORE_TYPE_VALUES).nullable().optional(),
+            coreVersion: z.string().nullable().optional(),
         }),
     });
 

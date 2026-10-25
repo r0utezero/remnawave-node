@@ -31,6 +31,12 @@ export namespace AddUsersCommand {
         tag: z.string(),
     });
 
+    const BaseAmneziaWgUser = z.object({
+        type: z.literal('amneziawg'),
+        tag: z.string(),
+        allowedIp: z.string(),
+    });
+
     export const RequestSchema = z.object({
         affectedInboundTags: z.array(z.string()),
         users: z.array(
@@ -42,6 +48,7 @@ export namespace AddUsersCommand {
                         BaseShadowsocksUser,
                         BaseShadowsocks22User,
                         BaseHysteriaUser,
+                        BaseAmneziaWgUser,
                     ]),
                 ),
 
@@ -51,6 +58,8 @@ export namespace AddUsersCommand {
                     vlessUuid: z.uuid(),
                     trojanPassword: z.string(),
                     ssPassword: z.string(),
+                    awgPublicKey: z.string().nullable().optional(),
+                    awgPresharedKey: z.string().nullable().optional(),
                 }),
             }),
         ),

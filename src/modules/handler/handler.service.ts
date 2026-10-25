@@ -13,9 +13,11 @@ import {
 } from '@remnawave/xtls-sdk/build/src/handler/models';
 
 import { fail, ok, TResult } from '@common/types';
+import { CORE_TYPE } from '@libs/contracts/constants';
 import { ERRORS } from '@libs/contracts/constants/errors';
 
 import { DropConnectionsEvent } from '../_plugin/events/drop-connections';
+import { AwgService } from '../awg-core/awg.service';
 import { InternalService } from '../internal/internal.service';
 import {
     AddUserRequestDto,
@@ -35,8 +37,13 @@ export class HandlerService implements OnModuleInit {
     constructor(
         @InjectXtls() private readonly xtlsApi: XtlsApi,
         private readonly internalService: InternalService,
+        private readonly awgService: AwgService,
         private readonly eventBus: EventBus,
     ) {}
+
+    private isAwgActive(): boolean {
+        return this.internalService.getActiveCore() === CORE_TYPE.AMNEZIAWG;
+    }
 
     public async onModuleInit(): Promise<void> {
         try {
@@ -54,6 +61,14 @@ export class HandlerService implements OnModuleInit {
 
     public async addUser(data: AddUserRequestDto): Promise<TResult<AddUserResponseModel>> {
         try {
+            if (this.isAwgActive()) {
+                const isOk = await this.awgService.addUser(data);
+
+                return ok(
+                    new AddUserResponseModel(isOk, isOk ? null : 'Failed to add AmneziaWG peer'),
+                );
+            }
+
             const { data: requestData, hashData } = data;
             const response: Array<ISdkResponse<AddUserResponseModelFromSdk>> = [];
             const userId = requestData[0].username;
@@ -199,6 +214,14 @@ export class HandlerService implements OnModuleInit {
             const { username, hashData } = data;
             const response: Array<ISdkResponse<RemoveUserResponseModelFromSdk>> = [];
 
+            if (this.isAwgActive()) {
+                await this.awgService.removeUsers([
+                    { userId: username, hashUuid: hashData.vlessUuid },
+                ]);
+
+                return ok(new RemoveUserResponseModel(true, null));
+            }
+
             const inboundTags = this.internalService.getXtlsConfigInbounds();
 
             if (inboundTags.size === 0) {
@@ -243,6 +266,14 @@ export class HandlerService implements OnModuleInit {
         const tm = performance.now();
         try {
             const { affectedInboundTags, users } = data;
+
+            if (this.isAwgActive()) {
+                const isOk = await this.awgService.addUsers(data);
+
+                return ok(
+                    new AddUserResponseModel(isOk, isOk ? null : 'Failed to add AmneziaWG peers'),
+                );
+            }
 
             for (const tag of affectedInboundTags) {
                 this.internalService.addXtlsConfigInbound(tag);
@@ -367,6 +398,12 @@ export class HandlerService implements OnModuleInit {
     ): Promise<TResult<RemoveUserResponseModel>> {
         const tm = performance.now();
         try {
+            if (this.isAwgActive()) {
+                await this.awgService.removeUsers(data.users);
+
+                return ok(new RemoveUserResponseModel(true, null));
+            }
+
             const inboundTags = this.internalService.getXtlsConfigInbounds();
 
             if (inboundTags.size === 0) {
@@ -458,6 +495,10 @@ export class HandlerService implements OnModuleInit {
 
     private async getUserIps(userId: string): Promise<string[] | null> {
         try {
+            if (this.isAwgActive()) {
+                return (await this.awgService.getUserEndpoints(userId)).map((item) => item.ip);
+            }
+
             if (!this.capNetAdminAvailable) {
                 return null;
             }

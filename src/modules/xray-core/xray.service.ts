@@ -14,7 +14,7 @@ import { ok, TResult } from '@common/types';
 import { generateApiConfig } from '@common/utils/generate-api-config';
 import { getSystemInfo, getSystemStats } from '@common/utils/get-system-stats';
 import { StartXrayCommand } from '@libs/contracts/commands';
-import { KNOWN_ERRORS } from '@libs/contracts/constants';
+import { CORE_TYPE, KNOWN_ERRORS } from '@libs/contracts/constants';
 
 import { IntegrationsService } from '@integration-modules/integrations.service';
 
@@ -22,6 +22,7 @@ import { ResetPluginsCommand } from '../_plugin/commands/reset-plugins/reset-plu
 import { RunPostStartCommand } from '../_plugin/commands/run-post-start/run-post-start.command';
 import { RunPreStartCommand } from '../_plugin/commands/run-pre-start/run-pre-start.command';
 import { GetTorrentBlockerStateQuery } from '../_plugin/queries/get-torrent-blocker-state';
+import { AwgService } from '../awg-core/awg.service';
 import { InternalService } from '../internal/internal.service';
 import { GetInterfaceStatsQuery } from '../network-stats/queries/get-interface-stats/get-interface-stats.query';
 import { CoreLoaderService } from './core-loader.service';
@@ -66,6 +67,7 @@ export class XrayService implements OnApplicationBootstrap {
         private readonly coreLoaderService: CoreLoaderService,
         private readonly integrations: IntegrationsService,
         private readonly internalService: InternalService,
+        private readonly awgService: AwgService,
         private readonly configService: TypedConfigService,
         private readonly queryBus: QueryBus,
         private readonly commandBus: CommandBus,
@@ -149,6 +151,11 @@ export class XrayService implements OnApplicationBootstrap {
                 );
             }
 
+            if (this.internalService.getActiveCore() === CORE_TYPE.AMNEZIAWG) {
+                this.logger.warn('Switching core: AmneziaWG -> Xray');
+                await this.awgService.stop();
+            }
+
             if (this.isXrayOnline && !this.disableHashedSetCheck && !body.internals.forceRestart) {
                 const { isOk } = await this.xtlsSdk.stats.getSysStats();
 
@@ -191,6 +198,7 @@ export class XrayService implements OnApplicationBootstrap {
             });
 
             await this.internalService.extractUsersFromConfig(body.internals.hashes, fullConfig);
+            this.internalService.setActiveCore(CORE_TYPE.XRAY);
 
             await this.coreLoaderService.prepare(fullConfig.geodata);
             await this.geodataService.prepare(fullConfig.geodata);
@@ -297,6 +305,10 @@ export class XrayService implements OnApplicationBootstrap {
                 await this.commandBus.execute(new ResetPluginsCommand());
             }
 
+            if (this.internalService.getActiveCore() === CORE_TYPE.AMNEZIAWG) {
+                return await this.awgService.stop();
+            }
+
             if (withOnlineCheck && !this.isXrayOnline) {
                 return ok(new StopXrayResponseModel(true));
             }
@@ -316,12 +328,17 @@ export class XrayService implements OnApplicationBootstrap {
 
     public async getNodeHealthCheck(): Promise<TResult<GetNodeHealthCheckResponseModel>> {
         try {
+            const activeCore = this.internalService.getActiveCore();
+            const isAwg = activeCore === CORE_TYPE.AMNEZIAWG;
+
             return ok(
                 new GetNodeHealthCheckResponseModel(
                     true,
-                    this.isXrayOnline,
+                    isAwg ? this.awgService.isActive() : this.isXrayOnline,
                     this.xrayVersion,
                     this.nodeVersion,
+                    activeCore,
+                    isAwg ? this.awgService.getVersion() : this.xrayVersion,
                 ),
             );
         } catch (error) {

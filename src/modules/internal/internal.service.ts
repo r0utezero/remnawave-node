@@ -7,6 +7,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { HashedSet } from '@remnawave/hashed-set';
 
 import { StartXrayCommand } from '@libs/contracts/commands';
+import { TCoreType } from '@libs/contracts/constants';
+import { TAwgPeer } from '@libs/contracts/models';
 
 @Injectable()
 export class InternalService {
@@ -17,8 +19,48 @@ export class InternalService {
     private emptyConfigHash: null | string = null;
     private inboundsHashMap: Map<string, HashedSet> = new Map();
     private xtlsConfigInbounds: Set<string> = new Set();
+    private activeCore: null | TCoreType = null;
 
     constructor() {}
+
+    public getActiveCore(): null | TCoreType {
+        return this.activeCore;
+    }
+
+    public setActiveCore(core: null | TCoreType): void {
+        this.activeCore = core;
+    }
+
+    public extractUsersFromAwgPeers(
+        hashes: StartXrayCommand.Request['internals']['hashes'],
+        interfaceTags: string[],
+        peers: TAwgPeer[],
+    ): void {
+        this.cleanup();
+
+        this.emptyConfigHash = hashes.emptyConfig;
+
+        const validTags = new Set(hashes.inbounds.map((item) => item.tag));
+
+        for (const tag of interfaceTags) {
+            if (!validTags.has(tag)) {
+                continue;
+            }
+
+            this.inboundsHashMap.set(tag, new HashedSet());
+            this.xtlsConfigInbounds.add(tag);
+        }
+
+        for (const peer of peers) {
+            this.inboundsHashMap.get(peer.tag)?.add(peer.hashUuid);
+        }
+
+        for (const [inboundTag, usersSet] of this.inboundsHashMap) {
+            this.logger.log(
+                `▸ ${inboundTag} · ${String(usersSet.size)} peers · ${usersSet.hash64String}`,
+            );
+        }
+    }
 
     public async getXrayConfig(): Promise<Record<string, unknown>> {
         if (!this.xrayConfig) {
@@ -214,5 +256,6 @@ export class InternalService {
         this.xtlsConfigInbounds.clear();
         this.xrayConfig = null;
         this.emptyConfigHash = null;
+        this.activeCore = null;
     }
 }

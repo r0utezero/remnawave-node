@@ -52,6 +52,15 @@ export namespace AddUserCommand {
         password: z.string(),
     });
 
+    const BaseAmneziaWgUser = z.object({
+        type: z.literal('amneziawg'),
+        tag: z.string(),
+        username: z.string(),
+        publicKey: z.string(),
+        presharedKey: z.string().nullable(),
+        allowedIp: z.string(),
+    });
+
     export const RequestSchema = z.object({
         data: z.array(
             z.discriminatedUnion('type', [
@@ -60,6 +69,7 @@ export namespace AddUserCommand {
                 BaseShadowsocksUser,
                 BaseShadowsocks22User,
                 BaseHysteriaUser,
+                BaseAmneziaWgUser,
             ]),
         ),
         hashData: z.object({

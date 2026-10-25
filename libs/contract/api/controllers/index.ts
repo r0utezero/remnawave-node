@@ -1,3 +1,4 @@
+export * from './awg';
 export * from './handler';
 export * from './plugin';
 export * from './stats';
