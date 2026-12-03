@@ -1,26 +1,12 @@
 import { z } from 'zod';
 
 import { REST_API } from '../../api';
-import { NodeMetadataSchema, NodeSystemSchema } from '../../models';
+import { CoreStartInternalsSchema, NodeSystemSchema } from '../../models';
 
 export namespace StartXrayCommand {
     export const url = REST_API.XRAY.START;
     export const RequestSchema = z.object({
-        internals: z.object({
-            metadata: NodeMetadataSchema.optional(),
-            integrations: z.record(z.string(), z.unknown()).optional(),
-            forceRestart: z.boolean().default(false),
-            hashes: z.object({
-                emptyConfig: z.string(),
-                inbounds: z.array(
-                    z.object({
-                        usersCount: z.number(),
-                        hash: z.string(),
-                        tag: z.string(),
-                    }),
-                ),
-            }),
-        }),
+        internals: CoreStartInternalsSchema,
         xrayConfig: z.record(z.string(), z.unknown()),
     });
 

@@ -1,15 +1,12 @@
 import { Module } from '@nestjs/common';
-import { CqrsModule } from '@nestjs/cqrs';
 
 import { InternalModule } from '../internal/internal.module';
 import { AwgCliService } from './awg-cli.service';
-import { AwgController } from './awg.controller';
-import { AwgService } from './awg.service';
+import { AwgCoreDriver } from './awg-core.driver';
 
 @Module({
-    imports: [InternalModule, CqrsModule],
-    providers: [AwgService, AwgCliService],
-    controllers: [AwgController],
-    exports: [AwgService],
+    imports: [InternalModule],
+    providers: [AwgCoreDriver, AwgCliService],
+    exports: [AwgCoreDriver],
 })
 export class AwgModule {}

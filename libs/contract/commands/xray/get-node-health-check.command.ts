@@ -14,6 +14,8 @@ export namespace GetNodeHealthCheckCommand {
             nodeVersion: z.string(),
             coreType: z.enum(CORE_TYPE_VALUES).nullable().optional(),
             coreVersion: z.string().nullable().optional(),
+            /** Cores this node can run. Absent on nodes without multi-core support (Xray only). */
+            supportedCores: z.array(z.enum(CORE_TYPE_VALUES)).optional(),
         }),
     });
 

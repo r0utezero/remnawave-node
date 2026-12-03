@@ -9,8 +9,8 @@ import { ok, TResult } from '@common/types/result.type';
 import { XRAY_TORRENT_BLOCKER_OUTBOUND_TAG } from '@libs/contracts/constants';
 
 import { GetAsnPrefixesQuery } from '../asn-lmdb/queries/get-asn-prefixes/get-asn-prefixes.query';
-import { RemoveOutboundCommand } from '../handler/commands/remove-outbound/remove-outbound.command';
-import { StopXrayCommand } from '../xray-core/commands/stop-xray';
+import { StopCoreCommand } from '../core/commands/stop-core/stop-core.command';
+import { RemoveOutboundCommand } from '../xray-core/commands/remove-outbound/remove-outbound.command';
 import { SyncRequestDto } from './dtos';
 import { GenericResponseModel } from './models';
 import { TorrentBlockerReportsResponseModel } from './models/torrent-blocker-reports.response.model';
@@ -43,7 +43,7 @@ export class PluginService {
                 );
                 await this.resetPlugins();
                 await this.commandBus.execute(
-                    new StopXrayCommand({
+                    new StopCoreCommand({
                         withOnlineCheck: true,
                         withPluginCleanup: false,
                     }),
@@ -65,7 +65,7 @@ export class PluginService {
                 this.logger.error(`[PLUGIN] Invalid config: ${JSON.stringify(parsed.error)}`);
                 await this.resetPlugins();
                 await this.commandBus.execute(
-                    new StopXrayCommand({
+                    new StopCoreCommand({
                         withOnlineCheck: true,
                         withPluginCleanup: false,
                     }),
@@ -124,7 +124,7 @@ export class PluginService {
 
                 if (needsRestart) {
                     await this.commandBus.execute(
-                        new StopXrayCommand({ withOnlineCheck: true, withPluginCleanup: false }),
+                        new StopCoreCommand({ withOnlineCheck: true, withPluginCleanup: false }),
                     );
                 }
             }

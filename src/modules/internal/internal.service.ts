@@ -7,8 +7,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { HashedSet } from '@remnawave/hashed-set';
 
 import { StartXrayCommand } from '@libs/contracts/commands';
-import { TCoreType } from '@libs/contracts/constants';
-import { TAwgPeer } from '@libs/contracts/models';
 
 @Injectable()
 export class InternalService {
@@ -19,22 +17,17 @@ export class InternalService {
     private emptyConfigHash: null | string = null;
     private inboundsHashMap: Map<string, HashedSet> = new Map();
     private xtlsConfigInbounds: Set<string> = new Set();
-    private activeCore: null | TCoreType = null;
 
     constructor() {}
 
-    public getActiveCore(): null | TCoreType {
-        return this.activeCore;
-    }
-
-    public setActiveCore(core: null | TCoreType): void {
-        this.activeCore = core;
-    }
-
-    public extractUsersFromAwgPeers(
+    /**
+     * Registers inbound user hashes for cores that receive users as a flat
+     * list instead of an Xray config.
+     */
+    public extractUsersFromList(
         hashes: StartXrayCommand.Request['internals']['hashes'],
-        interfaceTags: string[],
-        peers: TAwgPeer[],
+        inboundTags: string[],
+        users: Array<{ tag: string; hashUuid: string }>,
     ): void {
         this.cleanup();
 
@@ -42,7 +35,7 @@ export class InternalService {
 
         const validTags = new Set(hashes.inbounds.map((item) => item.tag));
 
-        for (const tag of interfaceTags) {
+        for (const tag of inboundTags) {
             if (!validTags.has(tag)) {
                 continue;
             }
@@ -51,13 +44,13 @@ export class InternalService {
             this.xtlsConfigInbounds.add(tag);
         }
 
-        for (const peer of peers) {
-            this.inboundsHashMap.get(peer.tag)?.add(peer.hashUuid);
+        for (const user of users) {
+            this.inboundsHashMap.get(user.tag)?.add(user.hashUuid);
         }
 
         for (const [inboundTag, usersSet] of this.inboundsHashMap) {
             this.logger.log(
-                `▸ ${inboundTag} · ${String(usersSet.size)} peers · ${usersSet.hash64String}`,
+                `▸ ${inboundTag} · ${String(usersSet.size)} users · ${usersSet.hash64String}`,
             );
         }
     }
@@ -256,6 +249,5 @@ export class InternalService {
         this.xtlsConfigInbounds.clear();
         this.xrayConfig = null;
         this.emptyConfigHash = null;
-        this.activeCore = null;
     }
 }

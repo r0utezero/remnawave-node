@@ -1,8 +1,12 @@
 import { z } from 'zod';
 
 import { REST_API } from '../../api';
-export namespace StopAwgCommand {
-    export const url = REST_API.AWG.STOP;
+
+/**
+ * Stops the active core, whichever it is.
+ */
+export namespace StopCoreCommand {
+    export const url = REST_API.CORE.STOP;
 
     export const ResponseSchema = z.object({
         response: z.object({

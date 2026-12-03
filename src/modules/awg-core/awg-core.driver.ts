@@ -1,22 +1,28 @@
 import { getSemaphore } from '@henrygd/semaphore';
-import ems from 'enhanced-ms';
 
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
-import { CommandBus, QueryBus } from '@nestjs/cqrs';
 
 import { TypedConfigService } from '@common/config/app-config';
-import { ok, TResult } from '@common/types';
-import { getSystemInfo, getSystemStats } from '@common/utils/get-system-stats';
-import { AddUserCommand, AddUsersCommand, StartAwgCommand } from '@libs/contracts/commands';
+import { AddUserCommand, AddUsersCommand } from '@libs/contracts/commands';
 import { CORE_TYPE } from '@libs/contracts/constants';
-import { TAwgInterface, TAwgPeer } from '@libs/contracts/models';
+import {
+    AwgCoreConfigSchema,
+    TAwgInterface,
+    TAwgPeer,
+    TCoreStartInternals,
+} from '@libs/contracts/models';
 
-import { IntegrationsService } from '@integration-modules/integrations.service';
-
+import {
+    ICoreDetailedIp,
+    ICoreDriver,
+    ICoreOperationResult,
+    ICoreRuntimeStats,
+    ICoreStartResult,
+    ICoreUserIps,
+    ICoreUserRef,
+} from '../core/interfaces/core-driver.interface';
 import { InternalService } from '../internal/internal.service';
-import { GetInterfaceStatsQuery } from '../network-stats/queries/get-interface-stats/get-interface-stats.query';
-import { StopXrayCommand } from '../xray-core/commands/stop-xray/stop-xray.command';
-import { StartXrayResponseModel, StopXrayResponseModel } from '../xray-core/models';
+import { IInboundStat, IOutboundStat, IUserStat } from '../stats/models/interfaces';
 import { AWG_INTERFACE_PREFIX, AwgCliService } from './awg-cli.service';
 import {
     endpointToIp,
@@ -44,16 +50,17 @@ interface ICounters {
 }
 
 @Injectable()
-export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
-    private readonly logger = new Logger(AwgService.name);
+export class AwgCoreDriver implements ICoreDriver, OnApplicationBootstrap, OnModuleDestroy {
+    public readonly type = CORE_TYPE.AMNEZIAWG;
+    public readonly displayName = 'AmneziaWG';
+
+    private readonly logger = new Logger(AwgCoreDriver.name);
     private readonly mutex = getSemaphore();
     private readonly disableHashedSetCheck: boolean;
 
-    private isOnline = false;
+    private online = false;
     private startedAt: null | number = null;
-    private isStartProcessing = false;
     private version: null | string = null;
-    private readonly nodeVersion: string;
 
     private interfaces: Map<string, IActiveInterface> = new Map();
     private userPeers: Map<string, IUserPeer[]> = new Map();
@@ -64,12 +71,8 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
     constructor(
         private readonly cli: AwgCliService,
         private readonly internalService: InternalService,
-        private readonly integrations: IntegrationsService,
         private readonly configService: TypedConfigService,
-        private readonly queryBus: QueryBus,
-        private readonly commandBus: CommandBus,
     ) {
-        this.nodeVersion = __RWNODE_VERSION__ ?? '0.0.0';
         this.disableHashedSetCheck = this.configService.getOrThrow('DISABLE_HASHED_SET_CHECK');
     }
 
@@ -87,12 +90,8 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
         await this.teardown();
     }
 
-    public isActive(): boolean {
-        return this.isOnline && this.internalService.getActiveCore() === CORE_TYPE.AMNEZIAWG;
-    }
-
-    public getUptimeSeconds(): number {
-        return this.startedAt ? Math.floor((Date.now() - this.startedAt) / 1000) : 0;
+    public isOnline(): boolean {
+        return this.online;
     }
 
     public getVersion(): null | string {
@@ -106,65 +105,31 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
     }
 
     public async start(
-        body: StartAwgCommand.Request,
-        ip: string,
-    ): Promise<TResult<StartXrayResponseModel>> {
-        const tm = performance.now();
-        const system = {
-            info: getSystemInfo(),
-            stats: getSystemStats(),
-            interface: await this.queryBus.execute(new GetInterfaceStatsQuery()),
-        };
-        const response = (isStarted: boolean, error: null | string) =>
-            ok(
-                new StartXrayResponseModel(
-                    isStarted,
-                    this.version,
-                    error,
-                    { version: this.nodeVersion },
-                    system,
-                ),
-            );
+        config: Record<string, unknown>,
+        internals: TCoreStartInternals,
+    ): Promise<ICoreStartResult> {
+        const parsed = AwgCoreConfigSchema.safeParse(config);
 
-        if (this.isStartProcessing) {
-            this.logger.warn('Request already in progress');
-            return response(false, 'Request already in progress');
+        if (!parsed.success) {
+            return { isStarted: false, error: `Invalid AmneziaWG config: ${parsed.error.message}` };
         }
 
-        this.isStartProcessing = true;
+        if (
+            this.online &&
+            !this.disableHashedSetCheck &&
+            !internals.forceRestart &&
+            !this.internalService.isNeedRestartCore(internals.hashes)
+        ) {
+            return { isStarted: true, error: null };
+        }
+
+        const { interfaces, peers } = parsed.data;
 
         try {
-            const integrations = await this.integrations.sync(
-                body.internals.integrations,
-                body.internals.metadata,
-            );
-
-            if (integrations.error) {
-                this.logger.error(`Failed to sync integrations: ${integrations.error}`);
-                return response(false, integrations.error);
-            }
-
-            if (
-                this.isActive() &&
-                !this.disableHashedSetCheck &&
-                !body.internals.forceRestart &&
-                !this.internalService.isNeedRestartCore(body.internals.hashes)
-            ) {
-                return response(true, null);
-            }
-
-            if (this.internalService.getActiveCore() !== CORE_TYPE.AMNEZIAWG) {
-                await this.commandBus.execute(
-                    new StopXrayCommand({ withOnlineCheck: false, withPluginCleanup: false }),
-                );
-            }
-
             await this.teardown();
 
-            const { interfaces, peers } = body.awgConfig;
-
             if (interfaces.length === 0) {
-                return response(false, 'AmneziaWG config has no interfaces');
+                return { isStarted: false, error: 'AmneziaWG config has no interfaces' };
             }
 
             const peersByTag = new Map<string, TAwgPeer[]>();
@@ -176,19 +141,19 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
 
             const subnets: string[] = [];
 
-            for (const [index, config] of interfaces.entries()) {
+            for (const [index, ifaceConfig] of interfaces.entries()) {
                 const name = `${AWG_INTERFACE_PREFIX}${index}`;
-                const ifacePeers = peersByTag.get(config.tag) ?? [];
+                const ifacePeers = peersByTag.get(ifaceConfig.tag) ?? [];
 
-                await this.cli.quickUp(name, renderAwgQuickConf(config, ifacePeers));
+                await this.cli.quickUp(name, renderAwgQuickConf(ifaceConfig, ifacePeers));
 
-                this.interfaces.set(config.tag, { name, config });
+                this.interfaces.set(ifaceConfig.tag, { name, config: ifaceConfig });
 
-                const subnet = ipv4NetworkCidr(config.address);
+                const subnet = ipv4NetworkCidr(ifaceConfig.address);
                 if (subnet) subnets.push(subnet);
 
                 this.logger.log(
-                    `▸ ${config.tag} → ${name} · :${config.listenPort} · ${ifacePeers.length} peers`,
+                    `▸ ${ifaceConfig.tag} → ${name} · :${ifaceConfig.listenPort} · ${ifacePeers.length} peers`,
                 );
             }
 
@@ -201,22 +166,21 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
             await this.cli.ensureIpForward();
             await this.cli.applyNat(subnets);
 
-            this.internalService.extractUsersFromAwgPeers(
-                body.internals.hashes,
+            this.internalService.extractUsersFromList(
+                internals.hashes,
                 interfaces.map((i) => i.tag),
                 peers,
             );
-            this.internalService.setActiveCore(CORE_TYPE.AMNEZIAWG);
 
             await this.snapshotCounters();
             await this.refreshVersion();
 
-            this.isOnline = true;
+            this.online = true;
             this.startedAt = Date.now();
 
             this.logger.log(`✔ AmneziaWG v${this.version} is up and running.`);
 
-            return response(true, null);
+            return { isStarted: true, error: null };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
 
@@ -224,42 +188,19 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
 
             await this.teardown();
 
-            return response(false, message);
-        } finally {
-            this.logger.log(
-                `Attempt to start AmneziaWG took: ${ems(performance.now() - tm, {
-                    extends: 'short',
-                    includeMs: true,
-                })} (IP: ${ip})`,
-            );
-
-            this.isStartProcessing = false;
+            return { isStarted: false, error: message };
         }
     }
 
-    public async stop(): Promise<TResult<StopXrayResponseModel>> {
-        try {
-            const wasActive = this.internalService.getActiveCore() === CORE_TYPE.AMNEZIAWG;
-
-            await this.teardown();
-
-            if (wasActive) {
-                await this.integrations.stop();
-                this.internalService.cleanup();
-            }
-
-            return ok(new StopXrayResponseModel(true));
-        } catch (error) {
-            this.logger.error(`Failed to stop AmneziaWG: ${error}`);
-            return ok(new StopXrayResponseModel(false));
-        }
+    public async stop(): Promise<void> {
+        await this.teardown();
     }
 
-    public async addUser(request: AddUserCommand.Request): Promise<boolean> {
+    public async addUser(request: AddUserCommand.Request): Promise<ICoreOperationResult> {
         const { data, hashData } = request;
         const userId = data[0]?.username;
 
-        if (!userId) return true;
+        if (!userId) return { success: true, error: null };
 
         await this.removeUserPeers(userId, hashData.prevVlessUuid ?? hashData.vlessUuid);
 
@@ -279,10 +220,10 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
                 })) && success;
         }
 
-        return success;
+        return { success, error: success ? null : 'Failed to add AmneziaWG peer' };
     }
 
-    public async addUsers(request: AddUsersCommand.Request): Promise<boolean> {
+    public async addUsers(request: AddUsersCommand.Request): Promise<ICoreOperationResult> {
         const batches = new Map<string, TAwgPeer[]>();
 
         for (const user of request.users) {
@@ -332,18 +273,43 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
             }
         }
 
-        return success;
+        return { success, error: success ? null : 'Failed to add AmneziaWG peers' };
     }
 
-    public async removeUsers(users: Array<{ userId: string; hashUuid: string }>): Promise<void> {
+    public async removeUsers(users: ICoreUserRef[]): Promise<ICoreOperationResult> {
         for (const { userId, hashUuid } of users) {
             await this.removeUserPeers(userId, hashUuid);
         }
+
+        return { success: true, error: null };
     }
 
-    public async getUsersStats(
-        reset: boolean,
-    ): Promise<Array<{ username: string; uplink: number; downlink: number }>> {
+    /** Handshake endpoints of the user's peers. */
+    public async getUserConnectionIps(userId: string): Promise<null | string[]> {
+        return (await this.getUserIpList(userId)).map((item) => item.ip);
+    }
+
+    /** No Go runtime to report: zeros plus the tunnel uptime. */
+    public async getRuntimeStats(): Promise<ICoreRuntimeStats | null> {
+        return {
+            numGoroutine: 0,
+            numGC: 0,
+            alloc: 0,
+            totalAlloc: 0,
+            sys: 0,
+            mallocs: 0,
+            frees: 0,
+            liveObjects: 0,
+            pauseTotalNs: 0,
+            uptime: this.startedAt ? Math.floor((Date.now() - this.startedAt) / 1000) : 0,
+        };
+    }
+
+    public async getUserOnlineStatus(userId: string): Promise<boolean> {
+        return (await this.getUserIpList(userId)).length > 0;
+    }
+
+    public async getUsersStats(reset: boolean): Promise<IUserStat[] | null> {
         const totals = new Map<string, ICounters>();
 
         for (const peer of parseAwgDump(await this.cli.dump())) {
@@ -373,10 +339,13 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
 
     public async getInboundsStats(
         reset: boolean,
-    ): Promise<Array<{ inbound: string; uplink: number; downlink: number }>> {
-        const result: Array<{ inbound: string; uplink: number; downlink: number }> = [];
+        onlyTag?: string,
+    ): Promise<IInboundStat[] | null> {
+        const result: IInboundStat[] = [];
 
         for (const [tag, iface] of this.interfaces) {
+            if (onlyTag !== undefined && tag !== onlyTag) continue;
+
             const counters = await this.cli.getInterfaceCounters(iface.name);
 
             if (!counters) continue;
@@ -397,9 +366,20 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
         return result;
     }
 
-    public async getUsersEndpoints(): Promise<
-        Array<{ userId: string; ips: Array<{ ip: string; lastSeen: Date }> }>
-    > {
+    public async getInboundStats(tag: string, reset: boolean): Promise<IInboundStat | null> {
+        return (await this.getInboundsStats(reset, tag))?.[0] ?? null;
+    }
+
+    /** AmneziaWG has no outbounds, traffic leaves through the host NAT. */
+    public async getOutboundsStats(): Promise<IOutboundStat[] | null> {
+        return [];
+    }
+
+    public async getOutboundStats(): Promise<IOutboundStat | null> {
+        return null;
+    }
+
+    public async getUsersIpList(): Promise<ICoreUserIps[]> {
         const byUser = new Map<string, Map<string, Date>>();
         const nowSec = Math.floor(Date.now() / 1000);
 
@@ -420,8 +400,8 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
         }));
     }
 
-    public async getUserEndpoints(userId: string): Promise<Array<{ ip: string; lastSeen: Date }>> {
-        const users = await this.getUsersEndpoints();
+    public async getUserIpList(userId: string): Promise<ICoreDetailedIp[]> {
+        const users = await this.getUsersIpList();
 
         return users.find((u) => u.userId === userId)?.ips ?? [];
     }
@@ -540,7 +520,7 @@ export class AwgService implements OnApplicationBootstrap, OnModuleDestroy {
         this.peerOwners.clear();
         this.userCounters.clear();
         this.inboundCounters.clear();
-        this.isOnline = false;
+        this.online = false;
         this.startedAt = null;
     }
 

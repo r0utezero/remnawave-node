@@ -37,6 +37,15 @@ export const AwgPeerSchema = z.object({
     allowedIp: z.string(),
 });
 
+/**
+ * `config` payload of `StartCoreCommand` for `coreType: AMNEZIAWG`.
+ */
+export const AwgCoreConfigSchema = z.object({
+    interfaces: z.array(AwgInterfaceSchema),
+    peers: z.array(AwgPeerSchema),
+});
+
 export type TAwgObfuscation = z.infer<typeof AwgObfuscationSchema>;
 export type TAwgInterface = z.infer<typeof AwgInterfaceSchema>;
 export type TAwgPeer = z.infer<typeof AwgPeerSchema>;
+export type TAwgCoreConfig = z.infer<typeof AwgCoreConfigSchema>;

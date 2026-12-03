@@ -1,3 +1,3 @@
-import { StopXrayHandler } from './stop-xray/stop-xray.handler';
+import { RemoveOutboundHandler } from './remove-outbound/remove-outbound.handler';
 
-export const COMMANDS = [StopXrayHandler];
+export const COMMANDS = [RemoveOutboundHandler];
